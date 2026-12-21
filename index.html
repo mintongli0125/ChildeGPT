@@ -472,15 +472,21 @@ const ptr = { x: innerWidth / 2, y: innerHeight / 2, inside: false };
 const headScreen = { x: 0, y: 0, r: 60, ok: false };   // where the head is on screen, updated every frame
 const look = { yaw: 0, pitch: 0 };
 let pat = 0, patS = 0;                                   // 0..1, how much he's being patted (raw / smoothed)
+let holding = false;                                     // mouse button held down on his head
 const _hv = new THREE.Vector3(), _hp = new THREE.Vector3(), _hq = new THREE.Vector3();
 const overHead = () => headScreen.ok && Math.hypot(ptr.x - headScreen.x, ptr.y - headScreen.y) < headScreen.r;
 addEventListener('pointermove', (e) => {
   const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
   ptr.x = e.clientX; ptr.y = e.clientY; ptr.inside = true;
-  if (overHead()) pat = Math.min(1, pat + Math.hypot(dx, dy) / (headScreen.r * 4));   // stroking the head
-  canvas.style.cursor = overHead() ? 'grab' : '';
+  if (overHead()) pat = Math.min(1, pat + Math.hypot(dx, dy) / (headScreen.r * 8));   // stroking the head, a lighter version of holding
+  if (!holding) canvas.style.cursor = overHead() ? 'grab' : '';
 });
-addEventListener('pointerdown', (e) => { if (e.target === canvas && overHead()) pat = Math.min(1, pat + 0.6); });   // a click is a pat
+addEventListener('pointerdown', (e) => {                // press and hold on the head = keep patting
+  if (e.target === canvas && overHead()) { holding = true; pat = 1; canvas.style.cursor = 'grabbing'; }
+});
+const releasePat = () => { holding = false; canvas.style.cursor = overHead() ? 'grab' : ''; };
+addEventListener('pointerup', releasePat);
+addEventListener('pointercancel', releasePat);
 document.documentElement.addEventListener('mouseleave', () => { ptr.inside = false; });
 
 function setMorph(name, v) {
@@ -674,13 +680,15 @@ function tick() {
     }
     // look at the cursor: left/right turns the head, up/down tilts it
     if (ptr.inside && headScreen.ok) {
-      const nx = THREE.MathUtils.clamp((ptr.x - headScreen.x) / (innerWidth * 0.4), -1, 1);
-      const ny = THREE.MathUtils.clamp((ptr.y - headScreen.y) / (innerHeight * 0.4), -1, 1);
-      look.yaw = nx * 0.65;
-      look.pitch = ny > 0 ? ny * 0.45 : ny * 0.35;
+      // full range is reached at the window edges, so there's room to look up even though his head is near the top
+      const dx = ptr.x - headScreen.x, dy = ptr.y - headScreen.y;
+      const nx = THREE.MathUtils.clamp(dx / Math.max(1, dx > 0 ? innerWidth - headScreen.x : headScreen.x), -1, 1);
+      const ny = THREE.MathUtils.clamp(dy / Math.max(1, dy > 0 ? innerHeight - headScreen.y : headScreen.y), -1, 1);
+      look.yaw = nx * 0.38;
+      look.pitch = ny > 0 ? ny * 0.30 : ny * 0.28;
     } else { look.yaw = 0; look.pitch = 0; }
-    pat = Math.max(0, pat - dt * 0.5);
-    patS += (pat - patS) * (1 - Math.exp(-dt * 8));
+    if (holding) pat = 1; else pat = Math.max(0, pat - dt * 0.6);
+    patS += (pat - patS) * (1 - Math.exp(-dt * (pat > patS ? 10 : 3)));
     const kLook = 1 - Math.exp(-dt * 7);
     const lookGain = 1 - 0.7 * patS;                // he stops following you while being patted
     cur.yaw += (look.yaw * lookGain - cur.yaw) * kLook;
@@ -698,14 +706,18 @@ function tick() {
     if (nextBlink <= 0) { blink = 1; nextBlink = 2 + Math.random() * 3.5; }
     blink = Math.max(0, blink - dt * 7);
     const bl = Math.sin(blink * Math.PI) * (1 - patS);
-    setMorph('まばたき', Math.max(bl, patS * 0.9));
+    // while patted, other eye/mouth expressions fade out so they can't fight the closed smiling face
+    for (const n of Object.keys(curMorph)) {
+      if (/^(eyes_|mouth_)/.test(n) || n === 'ジト目') setMorph(n, curMorph[n] * (1 - patS));
+    }
+    setMorph('まばたき', Math.max(bl, patS));
     setMorph('eyes_close', bl);
-    // being patted: happy closed eyes, smile
-    setMorph('eyes_closed_smile', patS);
-    setMorph('mouth_smile', patS * 0.8);
-    setMorph('brows_smile', Math.max(curMorph.brows_smile || 0, patS * 0.7));
+    setMorph('eyes_closed_smile', patS);                 // eyes fully shut, happy
+    setMorph('mouth_smile', patS);                       // big smile
+    setMorph('mouth_open_small', patS * 0.9);            // with a hint of teeth
+    setMorph('brows_smile', Math.max(curMorph.brows_smile || 0, patS));
     setMorph('笑い', Math.max(curMorph['笑い'] || 0, patS));
-    setMorph('にこり', Math.max(curMorph['にこり'] || 0, patS * 0.8));
+    setMorph('にこり', Math.max(curMorph['にこり'] || 0, patS));
     if (pupilMesh) pupilMesh.visible = bl < 0.5 && patS < 0.5;
 
     // mouth
@@ -718,8 +730,8 @@ function tick() {
     const idleX = Math.sin(t * 0.9) * 0.015;
     const idleZ = Math.sin(t * 0.6) * 0.02;
     const nod = level * 0.05;
-    const pitchAll = cur.pitch + cur.lookPitch + patS * 0.15;              // head dips into the pat
-    const tiltAll = cur.tilt + idleZ + patS * 0.08 * Math.sin(t * 7);       // small happy wobble
+    const pitchAll = cur.pitch + cur.lookPitch + patS * 0.12;              // head dips into the pat
+    const tiltAll = cur.tilt + idleZ + patS * 0.03 * Math.sin(t * 1.4);     // very slight slow sway
     rot('head', pitchAll + idleX + nod, cur.yaw, tiltAll);
     rot('neck', (pitchAll + idleX) * 0.4, cur.yaw * 0.4, tiltAll * 0.4);
     rot('upper', Math.sin(t * 1.3) * 0.01 + cur.lookPitch * 0.15, cur.yaw * 0.25, Math.sin(t * 0.5) * 0.01);

@@ -105,37 +105,41 @@
   <label for="llmModel">Chat model (blank = default)</label>
   <input id="llmModel" type="text" placeholder="gemini-flash-latest or openai/gpt-oss-120b">
 
-  <label for="ttsEngine">Voice engine</label>
+  <label for="ttsEngine">Voice</label>
   <select id="ttsEngine">
-    <option value="kokoro">Kokoro: free, unlimited, runs in your browser</option>
-    <option value="eleven">ElevenLabs: needs a key, has usage limits</option>
-    <option value="browser">Browser built-in: robotic but instant</option>
+    <option value="gemini">Gemini voice (ElevenLabs as backup if set)</option>
+    <option value="eleven">ElevenLabs only</option>
+    <option value="browser">Browser built-in (robotic)</option>
   </select>
 
-  <label for="kokoroVoice">Kokoro voice</label>
-  <select id="kokoroVoice">
-    <option value="am_puck">am_puck (American, playful)</option>
-    <option value="am_michael">am_michael (American, warm)</option>
-    <option value="am_fenrir">am_fenrir (American, deeper)</option>
-    <option value="am_adam">am_adam (American)</option>
-    <option value="am_echo">am_echo (American)</option>
-    <option value="am_eric">am_eric (American)</option>
-    <option value="am_liam">am_liam (American)</option>
-    <option value="am_onyx">am_onyx (American, low)</option>
-    <option value="bm_daniel">bm_daniel (British)</option>
-    <option value="bm_fable">bm_fable (British)</option>
-    <option value="bm_george">bm_george (British)</option>
-    <option value="bm_lewis">bm_lewis (British)</option>
+  <label for="geminiVoice">Gemini voice</label>
+  <select id="geminiVoice">
+    <option value="Puck">Puck (upbeat, playful)</option>
+    <option value="Fenrir">Fenrir (excitable)</option>
+    <option value="Orus">Orus (firm)</option>
+    <option value="Algenib">Algenib (gravelly)</option>
+    <option value="Achird">Achird (friendly)</option>
+    <option value="Charon">Charon (informative)</option>
+    <option value="Umbriel">Umbriel (easy-going)</option>
+    <option value="Algieba">Algieba (smooth)</option>
+    <option value="Iapetus">Iapetus (clear)</option>
+    <option value="Zephyr">Zephyr (bright)</option>
   </select>
-  <div class="hint">The first use downloads roughly 100 to 330 MB once, then it's cached. Desktop Chrome or Edge works best.</div>
-  <div style="margin-top:8px"><button id="testVoice" type="button" style="height:36px">Test selected voice</button></div>
 
-  <label for="elKey">ElevenLabs API key (only for the ElevenLabs engine)</label>
+  <label for="geminiKey">Gemini key for voice (blank = reuse the chat key if it's Gemini)</label>
+  <input id="geminiKey" type="password">
+
+  <label for="geminiTtsModel">Gemini voice model</label>
+  <input id="geminiTtsModel" type="text" value="gemini-3.8-flash-tts">
+  <div class="hint">Free-tier limits are per Google project and not published, and they're shared with the chat if you use the same project. If it runs out, the page falls back to ElevenLabs, then the browser voice.</div>
+  <div style="margin-top:8px"><button id="testVoice" type="button" style="height:36px">Test Gemini voice</button></div>
+
+  <label for="elKey">ElevenLabs API key (backup, optional)</label>
   <input id="elKey" type="password">
 
   <label for="voiceId">ElevenLabs voice ID</label>
   <input id="voiceId" type="text" placeholder="from your Voice Design voice">
-  
+  <div class="hint">ElevenLabs is only tried if the Gemini voice fails. With neither, you get the browser voice.</div>
 
   <label for="elModel">ElevenLabs model</label>
   <input id="elModel" type="text" value="eleven_flash_v2_5">
@@ -213,7 +217,7 @@ const msgAdd = (m) => idb('messages', 'readwrite', (s) => s.add(m));
 const msgDel = (ids) => idb('messages', 'readwrite', (s) => { ids.forEach((i) => s.delete(i)); });
 const msgClear = () => idb('messages', 'readwrite', (s) => s.clear());
 
-let settings = { ttsEngine: 'kokoro', kokoroVoice: 'am_puck', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
+let settings = { ttsEngine: 'gemini', geminiVoice: 'Puck', geminiTtsModel: 'gemini-3.8-flash-tts', geminiKey: '', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
 
 /* ---------------- UI helpers ---------------- */
 const sub = $('#subtitle');
@@ -443,11 +447,6 @@ async function elevenTTS(text) {
   return r.arrayBuffer();
 }
 
-async function playBuffer(arr) {
-  ensureAudio();
-  return playAudioBuffer(await actx.decodeAudioData(arr));
-}
-
 async function playAudioBuffer(buf) {
   ensureAudio();
   const src = actx.createBufferSource();
@@ -458,51 +457,76 @@ async function playAudioBuffer(buf) {
   audioPlaying = false;
 }
 
-/* ---------------- Kokoro (local TTS) ---------------- */
+/* ---------------- Gemini voice (primary) ---------------- */
 const statusEl = $('#status');
 const setStatus = (t) => { statusEl.textContent = t || ''; };
-let kokoro = null, kokoroLoading = null;
 
-async function getKokoro() {
-  if (kokoro) return kokoro;
-  if (!kokoroLoading) {
-    kokoroLoading = (async () => {
-      const { KokoroTTS } = await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js');
-      const make = (device, dtype) => KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
-        device, dtype,
-        progress_callback: (p) => {
-          if (p.status === 'progress' && p.total) setStatus(`Downloading voice model… ${Math.round((p.loaded / p.total) * 100)}%`);
-        },
-      });
-      try {
-        kokoro = navigator.gpu ? await make('webgpu', 'fp32') : await make('wasm', 'q8');
-      } catch (e) {
-        console.warn('Kokoro WebGPU failed, using CPU', e);
-        kokoro = await make('wasm', 'q8');
-      }
-      setStatus('');
-      return kokoro;
-    })();
-  }
-  try { return await kokoroLoading; }
-  catch (e) { kokoroLoading = null; setStatus('Voice model failed to load: ' + e.message); throw e; }
+const GEMINI_DIRECTIONS = {
+  neutral:   'Say in a friendly, easygoing, slightly cocky young man\'s voice',
+  happy:     'Say cheerfully, with a warm grin in the voice',
+  playful:   'Say in a playful, teasing, cocky tone',
+  smug:      'Say smugly, with a confident smirk',
+  serious:   'Say in a calm, low, serious tone, a little dangerous',
+  angry:     'Say sharply, with cold controlled anger',
+  surprised: 'Say with genuine surprise',
+  sad:       'Say softly and a little sadly',
+};
+
+function geminiVoiceKey() {
+  return settings.geminiKey || ((settings.provider || 'gemini') === 'gemini' ? settings.apiKey : '');
 }
 
-async function kokoroSpeak(text, voice) {
-  const tts = await getKokoro();
+async function geminiTTS(text, emo, voice) {
+  const model = settings.geminiTtsModel || 'gemini-3.8-flash-tts';
+  const dir = GEMINI_DIRECTIONS[emo] || GEMINI_DIRECTIONS.neutral;
+  const r = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiVoiceKey() },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `${dir}: ${text}` }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || settings.geminiVoice || 'Puck' } } },
+        },
+      }),
+    }
+  );
+  if (!r.ok) throw new Error('Gemini voice ' + r.status + ': ' + (await r.text()).slice(0, 160));
+  const d = await r.json();
+  const part = (d.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData);
+  if (!part) throw new Error('Gemini sent no audio');
+  const bytes = Uint8Array.from(atob(part.inlineData.data), (c) => c.charCodeAt(0));
+  const mime = part.inlineData.mimeType || '';
   ensureAudio();
-  // the model handles roughly 500 phonemes at once, so go sentence by sentence
-  const parts = (text.match(/[^.!?…]+[.!?…]*\s*/g) || [text]).map((x) => x.trim()).filter(Boolean);
-  const gen = (t) => tts.generate(t, { voice: voice || settings.kokoroVoice || 'am_puck', speed: 1.05 });
-  let next = gen(parts[0]);
-  for (let i = 0; i < parts.length; i++) {
-    const raw = await next;
-    next = i + 1 < parts.length ? gen(parts[i + 1]) : null;
-    const data = raw.audio || raw.data;
-    const buf = actx.createBuffer(1, data.length, raw.sampling_rate);
-    buf.copyToChannel(data, 0);
-    await playAudioBuffer(buf);
+  if (/wav|mpeg|mp3|ogg/i.test(mime)) return actx.decodeAudioData(bytes.buffer);
+  // default: raw 16-bit little-endian mono PCM, usually 24 kHz
+  const rate = +((mime.match(/rate=(\d+)/) || [])[1]) || 24000;
+  const pcm = new Int16Array(bytes.buffer, 0, bytes.byteLength >> 1);
+  const buf = actx.createBuffer(1, pcm.length, rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  return buf;
+}
+
+// Try Gemini first, then ElevenLabs. Returns an AudioBuffer, or null to use the browser voice.
+async function getVoiceAudio(text, emo) {
+  const engine = settings.ttsEngine || 'gemini';
+  const chain = engine === 'gemini' ? ['gemini', 'eleven'] : engine === 'eleven' ? ['eleven'] : [];
+  for (const c of chain) {
+    try {
+      if (c === 'gemini' && geminiVoiceKey()) return await geminiTTS(text, emo);
+      if (c === 'eleven' && settings.elKey && settings.voiceId) {
+        ensureAudio();
+        return await actx.decodeAudioData(await elevenTTS(text));
+      }
+    } catch (e) {
+      console.warn(c + ' voice failed', e);
+      setStatus((c === 'gemini' ? 'Gemini' : 'ElevenLabs') + ' voice failed: ' + e.message);
+    }
   }
+  return null;
 }
 
 function browserSpeak(text) {
@@ -679,24 +703,14 @@ async function send() {
     const raw = await llm(buildSystem(await kvGet('summary')), history);
     const reply = parseReply(raw);
 
-    const engine = settings.ttsEngine || 'kokoro';
-    let audio = null;
-    if (engine === 'eleven' && settings.elKey && settings.voiceId) {
-      emotion = reply.emotion;
-      try { audio = await elevenTTS(reply.text); }
-      catch (e) { console.warn(e); setStatus('ElevenLabs failed, using browser voice: ' + e.message); }
-    }
-
     emotion = reply.emotion;
+    setStatus('');
     say(reply.text);
     await msgAdd({ role: 'user', content: text, t: Date.now() });
     await msgAdd({ role: 'assistant', content: JSON.stringify(reply), t: Date.now() });
 
-    if (audio) await playBuffer(audio);
-    else if (engine === 'kokoro') {
-      try { await kokoroSpeak(reply.text); }
-      catch (e) { console.warn(e); setStatus('Kokoro failed, using browser voice: ' + e.message); await browserSpeak(reply.text); }
-    }
+    const audio = await getVoiceAudio(reply.text, reply.emotion);
+    if (audio) await playAudioBuffer(audio);
     else await browserSpeak(reply.text);
     setTimeout(() => { if (!busy) emotion = 'neutral'; }, 1500);
 
@@ -715,7 +729,7 @@ $('#msg').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); })
 
 /* ---------------- settings dialog ---------------- */
 const dlg = $('#settings');
-const fields = ['ttsEngine', 'kokoroVoice', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
+const fields = ['ttsEngine', 'geminiVoice', 'geminiKey', 'geminiTtsModel', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
 $('#gear').addEventListener('click', () => {
   fields.forEach((f) => { $('#' + f).value = settings[f] ?? ''; });
   dlg.showModal();
@@ -725,16 +739,20 @@ $('#save').addEventListener('click', async () => {
   settings.armDrop = parseFloat(settings.armDrop) || 0;
   await kvSet('settings', settings);
   dlg.close();
-  if (settings.ttsEngine === 'kokoro') getKokoro().catch(() => {});
   if (!mesh) say('Now pick the model folder in settings.', 'dim');
   else say('Saved. Say hi!', 'dim');
 });
 $('#testVoice').addEventListener('click', async () => {
   const btn = $('#testVoice');
   btn.disabled = true;
+  fields.forEach((f) => { settings[f] = $('#' + f).value.trim(); });
   try {
+    if (!geminiVoiceKey()) throw new Error('add a Gemini key first');
     ensureAudio();
-    await kokoroSpeak("Heh, there you are. Ready for a little fight? Just kidding. Happy birthday!", $('#kokoroVoice').value);
+    setStatus('Asking Gemini…');
+    const buf = await geminiTTS('Heh, there you are. Ready for a little fight? Just kidding. Happy birthday!', 'playful', settings.geminiVoice);
+    setStatus('');
+    await playAudioBuffer(buf);
   } catch (e) { setStatus('Test failed: ' + e.message); }
   btn.disabled = false;
 });
@@ -768,7 +786,6 @@ $('#modelFiles').addEventListener('change', async (e) => {
       const files = await kvGet('modelFiles');
       if (files && files.length) await loadModel(files);
     }
-    if ((settings.ttsEngine || 'kokoro') === 'kokoro') getKokoro().catch(() => {});
     if (settings.apiKey && mesh) say(`Hey${settings.name ? ', ' + settings.name : ''}. Got something to say?`, 'dim');
     else if (settings.apiKey) say('Pick the model folder in settings.', 'dim');
   } catch (e) {

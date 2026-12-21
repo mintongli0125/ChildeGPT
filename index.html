@@ -149,9 +149,9 @@
   <label for="elModel">ElevenLabs model</label>
   <input id="elModel" type="text" value="eleven_flash_v2_5">
 
-  <label for="armDrop">Arm drop (radians)</label>
+  <label for="armDrop">Arm drop</label>
   <input id="armDrop" type="number" step="0.1" value="1.0">
-  <div class="hint">If the model stands in a T-pose, this lowers the arms. Use 0 if already A-posed, negative if the arms go up.</div>
+  <div class="hint">1 = automatic. Use 0 to leave the arms alone, a bigger number to lower them more, or a negative number if they swing the wrong way.</div>
 
   <label for="modelFiles">Model folder (only needed if model/model.pmx isn't bundled with the page)</label>
   <input id="modelFiles" type="file" webkitdirectory multiple>
@@ -173,6 +173,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { MMDLoader } from 'three/addons/loaders/MMDLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -249,6 +250,10 @@ resize();
 
 /* ---------------- avatar ---------------- */
 let mesh = null;
+let morphMeshes = [];          // every mesh that has expression morphs
+let pupilMesh = null;
+let armBase = 1;                // how far one unit of 'arm drop' swings the arm
+let armDir = { l: -1, r: 1 };   // which way lowers each arm
 const bones = {};
 const baseQ = {};
 const BONE_NAMES = { head: '頭', neck: '首', upper: '上半身', upper2: '上半身2', lArm: '左腕', rArm: '右腕' };
@@ -353,7 +358,9 @@ function makeLoader(map, stemMap) {
 }
 
 async function loadBundledModel() {
-  // optional: put your PMX + textures in model/ next to index.html and name the PMX model.pmx
+  // optional: put model.glb (or model.pmx + textures) in a model/ folder next to index.html
+  const g = await fetch('model/model.glb', { method: 'HEAD' }).catch(() => null);
+  if (g && g.ok) { await loadGLBUrl('model/model.glb'); return true; }
   const r = await fetch('model/model.pmx').catch(() => null);
   if (!r || !r.ok) return false;
   const buf = await r.arrayBuffer();
@@ -367,6 +374,10 @@ async function loadBundledModel() {
 function attachModel(m) {
   if (mesh) scene.remove(mesh);
   mesh = m;
+  morphMeshes = [m];
+  pupilMesh = null;
+  armBase = 1;
+  armDir = { l: -1, r: 1 };
   scene.add(mesh);
   for (const k in BONE_NAMES) {
     const b = mesh.skeleton.bones.find((x) => x.name === BONE_NAMES[k]);
@@ -380,10 +391,54 @@ function attachModel(m) {
   camera.lookAt(0, ty, 0);
 }
 
+/* ---- GLB models (e.g. converted from XPS) ---- */
+const GLB_BONES = { head: 'Bip001 Head', neck: 'Bip001 Neck', upper: 'Bip001 Spine1', upper2: 'Bip001 Spine2', lArm: 'Bip001 L UpperArm', rArm: 'Bip001 R UpperArm' };
+
+function attachGLTF(gltf) {
+  if (mesh) scene.remove(mesh);
+  mesh = gltf.scene;
+  morphMeshes = [];
+  pupilMesh = null;
+  const bonesByName = {};
+  mesh.traverse((o) => {
+    if (o.isBone) bonesByName[o.userData.name || o.name] = o;   // three turns spaces into underscores in .name, the original is in userData
+    if (o.isMesh) {
+      o.frustumCulled = false;
+      const old = o.material;
+      o.material = new THREE.MeshBasicMaterial({ map: old.map || null, side: THREE.DoubleSide });  // flat, so the painted textures look right
+      if (o.morphTargetDictionary) morphMeshes.push(o);
+      if (/pupil/i.test(o.name)) pupilMesh = o;
+    }
+  });
+  scene.add(mesh);
+  mesh.updateMatrixWorld(true);
+  for (const k in GLB_BONES) {
+    const b = bonesByName[GLB_BONES[k]] || null;
+    bones[k] = b;
+    if (b) baseQ[k] = b.quaternion.clone();
+  }
+  // work out which way to swing each arm down, and by how much (A-pose vs T-pose)
+  const wp = (n) => (bonesByName[n] ? bonesByName[n].getWorldPosition(new THREE.Vector3()) : null);
+  const lu = wp('Bip001 L UpperArm'), lf = wp('Bip001 L Forearm'), ru = wp('Bip001 R UpperArm');
+  armDir = { l: lu && lu.x > 0 ? -1 : 1, r: ru && ru.x > 0 ? -1 : 1 };
+  armBase = lu && lf ? Math.max(0.1, Math.atan2(Math.abs(lf.x - lu.x), -(lf.y - lu.y))) : 1;
+  const box = new THREE.Box3().setFromObject(mesh);
+  const h = box.max.y - box.min.y;
+  const ty = box.min.y + h * 0.8;
+  camera.position.set(0, ty, h * 0.9);
+  camera.lookAt(0, ty, 0);
+}
+
+async function loadGLBUrl(url) {
+  attachGLTF(await new GLTFLoader().loadAsync(url));
+}
+
 async function loadModel(files) {
   const list = [...files];
+  const glb = list.find((f) => /\.(glb|gltf)$/i.test(f.name));
+  if (glb) { await loadGLBUrl(URL.createObjectURL(glb)); return; }
   const pmx = list.find((f) => /\.pmx$/i.test(f.name));
-  if (!pmx) throw new Error('No .pmx file found in that folder.');
+  if (!pmx) throw new Error('No .pmx or .glb file found in that folder.');
   const map = new Map(), stemMap = new Map();
   list.forEach((f) => {
     const url = URL.createObjectURL(f);
@@ -398,13 +453,13 @@ async function loadModel(files) {
 /* ---------------- emotions & animation state ---------------- */
 const EMOTIONS = {
   neutral:   { tilt: 0,    pitch: 0,     m: {} },
-  happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3 } },
-  playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6 } },
-  smug:      { tilt: -0.14, pitch: 0.05, m: { 'にこり': 0.4, 'ジト目': 0.5 } },
-  serious:   { tilt: 0,    pitch: 0.07,  m: { '真面目': 1 } },
-  angry:     { tilt: 0,    pitch: 0.06,  m: { '怒り': 0.9 } },
-  surprised: { tilt: 0.04, pitch: -0.08, m: { '驚き': 0.9 } },
-  sad:       { tilt: 0.12, pitch: 0.08,  m: { '困る': 0.9 } },
+  happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3, eyes_smiling_open: 0.7, mouth_smile_small: 0.7, brows_smile: 0.8 } },
+  playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6, eyes_smiling_open: 0.4, mouth_smile_small: 0.6, brows_smile: 0.5 } },
+  smug:      { tilt: -0.14, pitch: 0.05, m: { 'にこり': 0.4, 'ジト目': 0.5, eyes_half_closed: 0.5, mouth_smile_small: 0.5 } },
+  serious:   { tilt: 0,    pitch: 0.07,  m: { '真面目': 1, brows_angry: 0.25 } },
+  angry:     { tilt: 0,    pitch: 0.06,  m: { '怒り': 0.9, eyes_sqint: 0.6, brows_angry: 1, mouth_angry: 0.6 } },
+  surprised: { tilt: 0.04, pitch: -0.08, m: { '驚き': 0.9, eyes_surprised: 1, mouth_o: 0.4 } },
+  sad:       { tilt: 0.12, pitch: 0.08,  m: { '困る': 0.9, brows_trouble: 1, mouth_frown: 0.7, eyes_tired: 0.4 } },
 };
 let emotion = 'neutral';
 const cur = { tilt: 0, pitch: 0, yaw: 0 };
@@ -413,9 +468,10 @@ let blink = 0, nextBlink = 2, mouseX = 0;
 addEventListener('pointermove', (e) => { mouseX = (e.clientX / innerWidth - 0.5) * 2; });
 
 function setMorph(name, v) {
-  if (!mesh || !mesh.morphTargetDictionary) return;
-  const i = mesh.morphTargetDictionary[name];
-  if (i !== undefined) mesh.morphTargetInfluences[i] = v;
+  for (const m of morphMeshes) {
+    const i = m.morphTargetDictionary && m.morphTargetDictionary[name];
+    if (i !== undefined) m.morphTargetInfluences[i] = v;
+  }
 }
 function rot(bone, x, y, z) {
   const b = bones[bone];
@@ -601,11 +657,16 @@ function tick() {
     nextBlink -= dt;
     if (nextBlink <= 0) { blink = 1; nextBlink = 2 + Math.random() * 3.5; }
     blink = Math.max(0, blink - dt * 7);
-    setMorph('まばたき', Math.sin(blink * Math.PI));
+    const bl = Math.sin(blink * Math.PI);
+    setMorph('まばたき', bl);
+    setMorph('eyes_close', bl);
+    if (pupilMesh) pupilMesh.visible = bl < 0.5;
 
     // mouth
     setMorph('あ', level * 0.9);
     setMorph('お', level * 0.35 * (0.5 + 0.5 * Math.sin(t * 9)));
+    setMorph('mouth_open', level * 0.9);
+    setMorph('mouth_o', Math.max(level * 0.3 * (0.5 + 0.5 * Math.sin(t * 9)), (curMorph.mouth_o || 0)));
 
     // bones
     const idleX = Math.sin(t * 0.9) * 0.015;
@@ -615,9 +676,9 @@ function tick() {
     rot('neck', (cur.pitch + idleX) * 0.4, cur.yaw * 0.4, (cur.tilt + idleZ) * 0.4);
     rot('upper', Math.sin(t * 1.3) * 0.01, cur.yaw * 0.15, Math.sin(t * 0.5) * 0.01);
     rot('upper2', Math.sin(t * 1.3 + 0.5) * 0.012, 0, 0);
-    const d = Number(settings.armDrop) || 0;
-    rot('lArm', 0, 0, -d);
-    rot('rArm', 0, 0, d);
+    const d = (Number(settings.armDrop) || 0) * armBase;
+    rot('lArm', 0, 0, armDir.l * d);
+    rot('rArm', 0, 0, armDir.r * d);
   }
   renderer.render(scene, camera);
 }

@@ -54,6 +54,8 @@
   }
   button.primary { background: var(--hydro); color: #06202a; border-color: var(--hydro); font-weight: 700; }
   button:disabled { opacity: 0.5; cursor: default; }
+  #status { position: fixed; top: 16px; left: 16px; max-width: 60%; font-size: 13px; color: var(--hydro); }
+  #status:empty { display: none; }
   #gear { position: fixed; top: 14px; right: 14px; height: 40px; width: 40px; padding: 0; font-size: 18px; }
 
   dialog {
@@ -77,6 +79,7 @@
 <body>
 <canvas id="stage"></canvas>
 <button id="gear" title="Settings" aria-label="Settings">⚙</button>
+<div id="status"></div>
 <div id="subtitle" class="dim">Open settings (top right) and add your keys and model folder to get started.</div>
 <div id="bar">
   <input id="msg" type="text" placeholder="Say something…" autocomplete="off">
@@ -102,12 +105,37 @@
   <label for="llmModel">Chat model (blank = default)</label>
   <input id="llmModel" type="text" placeholder="gemini-flash-latest or openai/gpt-oss-120b">
 
-  <label for="elKey">ElevenLabs API key (optional)</label>
+  <label for="ttsEngine">Voice engine</label>
+  <select id="ttsEngine">
+    <option value="kokoro">Kokoro: free, unlimited, runs in your browser</option>
+    <option value="eleven">ElevenLabs: needs a key, has usage limits</option>
+    <option value="browser">Browser built-in: robotic but instant</option>
+  </select>
+
+  <label for="kokoroVoice">Kokoro voice</label>
+  <select id="kokoroVoice">
+    <option value="am_puck">am_puck (American, playful)</option>
+    <option value="am_michael">am_michael (American, warm)</option>
+    <option value="am_fenrir">am_fenrir (American, deeper)</option>
+    <option value="am_adam">am_adam (American)</option>
+    <option value="am_echo">am_echo (American)</option>
+    <option value="am_eric">am_eric (American)</option>
+    <option value="am_liam">am_liam (American)</option>
+    <option value="am_onyx">am_onyx (American, low)</option>
+    <option value="bm_daniel">bm_daniel (British)</option>
+    <option value="bm_fable">bm_fable (British)</option>
+    <option value="bm_george">bm_george (British)</option>
+    <option value="bm_lewis">bm_lewis (British)</option>
+  </select>
+  <div class="hint">The first use downloads roughly 100 to 330 MB once, then it's cached. Desktop Chrome or Edge works best.</div>
+  <div style="margin-top:8px"><button id="testVoice" type="button" style="height:36px">Test selected voice</button></div>
+
+  <label for="elKey">ElevenLabs API key (only for the ElevenLabs engine)</label>
   <input id="elKey" type="password">
 
   <label for="voiceId">ElevenLabs voice ID</label>
   <input id="voiceId" type="text" placeholder="from your Voice Design voice">
-  <div class="hint">Leave either ElevenLabs field empty to use the browser's built-in voice.</div>
+  
 
   <label for="elModel">ElevenLabs model</label>
   <input id="elModel" type="text" value="eleven_flash_v2_5">
@@ -185,7 +213,7 @@ const msgAdd = (m) => idb('messages', 'readwrite', (s) => s.add(m));
 const msgDel = (ids) => idb('messages', 'readwrite', (s) => { ids.forEach((i) => s.delete(i)); });
 const msgClear = () => idb('messages', 'readwrite', (s) => s.clear());
 
-let settings = { name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
+let settings = { ttsEngine: 'kokoro', kokoroVoice: 'am_puck', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
 
 /* ---------------- UI helpers ---------------- */
 const sub = $('#subtitle');
@@ -417,13 +445,64 @@ async function elevenTTS(text) {
 
 async function playBuffer(arr) {
   ensureAudio();
-  const buf = await actx.decodeAudioData(arr);
+  return playAudioBuffer(await actx.decodeAudioData(arr));
+}
+
+async function playAudioBuffer(buf) {
+  ensureAudio();
   const src = actx.createBufferSource();
   src.buffer = buf;
   src.connect(analyser);
   audioPlaying = true;
   await new Promise((res) => { src.onended = res; src.start(); });
   audioPlaying = false;
+}
+
+/* ---------------- Kokoro (local TTS) ---------------- */
+const statusEl = $('#status');
+const setStatus = (t) => { statusEl.textContent = t || ''; };
+let kokoro = null, kokoroLoading = null;
+
+async function getKokoro() {
+  if (kokoro) return kokoro;
+  if (!kokoroLoading) {
+    kokoroLoading = (async () => {
+      const { KokoroTTS } = await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js');
+      const make = (device, dtype) => KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
+        device, dtype,
+        progress_callback: (p) => {
+          if (p.status === 'progress' && p.total) setStatus(`Downloading voice model… ${Math.round((p.loaded / p.total) * 100)}%`);
+        },
+      });
+      try {
+        kokoro = navigator.gpu ? await make('webgpu', 'fp32') : await make('wasm', 'q8');
+      } catch (e) {
+        console.warn('Kokoro WebGPU failed, using CPU', e);
+        kokoro = await make('wasm', 'q8');
+      }
+      setStatus('');
+      return kokoro;
+    })();
+  }
+  try { return await kokoroLoading; }
+  catch (e) { kokoroLoading = null; setStatus('Voice model failed to load: ' + e.message); throw e; }
+}
+
+async function kokoroSpeak(text, voice) {
+  const tts = await getKokoro();
+  ensureAudio();
+  // the model handles roughly 500 phonemes at once, so go sentence by sentence
+  const parts = (text.match(/[^.!?…]+[.!?…]*\s*/g) || [text]).map((x) => x.trim()).filter(Boolean);
+  const gen = (t) => tts.generate(t, { voice: voice || settings.kokoroVoice || 'am_puck', speed: 1.05 });
+  let next = gen(parts[0]);
+  for (let i = 0; i < parts.length; i++) {
+    const raw = await next;
+    next = i + 1 < parts.length ? gen(parts[i + 1]) : null;
+    const data = raw.audio || raw.data;
+    const buf = actx.createBuffer(1, data.length, raw.sampling_rate);
+    buf.copyToChannel(data, 0);
+    await playAudioBuffer(buf);
+  }
 }
 
 function browserSpeak(text) {
@@ -600,19 +679,24 @@ async function send() {
     const raw = await llm(buildSystem(await kvGet('summary')), history);
     const reply = parseReply(raw);
 
+    const engine = settings.ttsEngine || 'kokoro';
     let audio = null;
-    if (settings.elKey && settings.voiceId) {
+    if (engine === 'eleven' && settings.elKey && settings.voiceId) {
       emotion = reply.emotion;
       try { audio = await elevenTTS(reply.text); }
-      catch (e) { console.warn(e); say('Voice failed, using browser voice. ' + e.message, 'err'); }
+      catch (e) { console.warn(e); setStatus('ElevenLabs failed, using browser voice: ' + e.message); }
     }
 
     emotion = reply.emotion;
-    if (!(sub.className === 'err')) say(reply.text);
+    say(reply.text);
     await msgAdd({ role: 'user', content: text, t: Date.now() });
     await msgAdd({ role: 'assistant', content: JSON.stringify(reply), t: Date.now() });
 
     if (audio) await playBuffer(audio);
+    else if (engine === 'kokoro') {
+      try { await kokoroSpeak(reply.text); }
+      catch (e) { console.warn(e); setStatus('Kokoro failed, using browser voice: ' + e.message); await browserSpeak(reply.text); }
+    }
     else await browserSpeak(reply.text);
     setTimeout(() => { if (!busy) emotion = 'neutral'; }, 1500);
 
@@ -631,7 +715,7 @@ $('#msg').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); })
 
 /* ---------------- settings dialog ---------------- */
 const dlg = $('#settings');
-const fields = ['name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
+const fields = ['ttsEngine', 'kokoroVoice', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
 $('#gear').addEventListener('click', () => {
   fields.forEach((f) => { $('#' + f).value = settings[f] ?? ''; });
   dlg.showModal();
@@ -641,8 +725,18 @@ $('#save').addEventListener('click', async () => {
   settings.armDrop = parseFloat(settings.armDrop) || 0;
   await kvSet('settings', settings);
   dlg.close();
+  if (settings.ttsEngine === 'kokoro') getKokoro().catch(() => {});
   if (!mesh) say('Now pick the model folder in settings.', 'dim');
   else say('Saved. Say hi!', 'dim');
+});
+$('#testVoice').addEventListener('click', async () => {
+  const btn = $('#testVoice');
+  btn.disabled = true;
+  try {
+    ensureAudio();
+    await kokoroSpeak("Heh, there you are. Ready for a little fight? Just kidding. Happy birthday!", $('#kokoroVoice').value);
+  } catch (e) { setStatus('Test failed: ' + e.message); }
+  btn.disabled = false;
 });
 $('#wipe').addEventListener('click', async () => {
   if (!confirm('Erase everything he remembers?')) return;
@@ -674,6 +768,7 @@ $('#modelFiles').addEventListener('change', async (e) => {
       const files = await kvGet('modelFiles');
       if (files && files.length) await loadModel(files);
     }
+    if ((settings.ttsEngine || 'kokoro') === 'kokoro') getKokoro().catch(() => {});
     if (settings.apiKey && mesh) say(`Hey${settings.name ? ', ' + settings.name : ''}. Got something to say?`, 'dim');
     else if (settings.apiKey) say('Pick the model folder in settings.', 'dim');
   } catch (e) {

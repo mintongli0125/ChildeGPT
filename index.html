@@ -472,7 +472,7 @@ async function loadModel(files) {
 
 /* ---------------- emotions & animation state ---------------- */
 const EMOTIONS = {
-  neutral:   { tilt: 0,    pitch: 0,     m: { mouth_smile_small: 0.55, '口角上げ': 0.3 } },   // a very slight resting smile
+  neutral:   { tilt: 0,    pitch: 0,     m: { mouth_smile_small: 0.65, '口角上げ': 0.3 } },   // a very slight resting smile
   happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3, eyes_smiling_open: 0.7, mouth_smile_small: 0.7, brows_smile: 0.8 } },
   playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6, eyes_smiling_open: 0.4, mouth_smile_small: 0.6, brows_smile: 0.5 } },
   smug:      { tilt: -0.14, pitch: 0.05, m: { 'にこり': 0.4, 'ジト目': 0.5, eyes_half_closed: 0.5, mouth_smile_small: 0.5 } },
@@ -743,7 +743,7 @@ function tick() {
     setMorph('まばたき', bl);
     setMorph('eyes_close', bl);
     const mix = (n, v) => setMorph(n, Math.max((curMorph[n] || 0) * (1 - patS), v));   // keep the current mood underneath
-    mix('eyes_smiling_open', patS * 0.8);                // eyes narrowed in a smile, still open
+    mix('eyes_smiling_open', patS * 0.95);                // eyes narrowed in a smile, still open
     mix('eyes_half_closed', patS * 0.12);
     setMorph('mouth_smile', patS);                       // closed smile
     mix('mouth_smile_small', patS * 0.6);

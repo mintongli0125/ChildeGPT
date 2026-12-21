@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Childe</title>
+<title>Companion</title>
 <style>
   :root {
     --bg1: #0a1422;
@@ -66,10 +66,12 @@
   dialog h2 { margin: 0 0 14px; font-size: 20px; }
   label { display: block; margin: 12px 0 4px; font-size: 14px; color: var(--muted); }
   dialog select,
+  dialog textarea,
   dialog input[type=text], dialog input[type=password], dialog input[type=number] {
     width: 100%; padding: 9px 10px; font-size: 15px; border-radius: 5px;
     background: #091422; color: var(--ink); border: 1px solid var(--line);
   }
+  dialog textarea { width: 100%; padding: 9px 10px; font: inherit; font-size: 15px; border-radius: 5px; background: #091422; color: var(--ink); border: 1px solid var(--line); resize: vertical; }
   .hint { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
   .row { display: flex; gap: 8px; margin-top: 18px; justify-content: flex-end; }
   .row button { height: 38px; }
@@ -90,7 +92,17 @@
   <h2>Settings</h2>
 
   <label for="name">Your name</label>
-  <input id="name" type="text" placeholder="so he knows who he's talking to">
+  <input id="name" type="text" placeholder="so they know who they're talking to">
+
+  <label for="charName">Character name</label>
+  <input id="charName" type="text" placeholder="e.g. Childe">
+
+  <label for="charTraits">Who they are and how they talk</label>
+  <textarea id="charTraits" rows="5" placeholder="Personality, background, speaking style, how they treat you, topics they love…"></textarea>
+
+  <label for="voiceStyle">Voice style (used by the Gemini voice)</label>
+  <input id="voiceStyle" type="text" placeholder="e.g. a charming, energetic young man">
+  <div class="hint">Each character name keeps its own memory, so you can swap characters without mixing them up.</div>
 
   <label for="provider">Chat provider (both have free tiers, no card)</label>
   <select id="provider">
@@ -158,7 +170,7 @@
   <div id="modelStatus"></div>
 
   <div class="row">
-    <button id="wipe">Clear memory</button>
+    <button id="wipe">Clear this character's memory</button>
     <button id="save" class="primary">Save</button>
   </div>
 </dialog>
@@ -223,7 +235,11 @@ const msgAdd = (m) => idb('messages', 'readwrite', (s) => s.add(m));
 const msgDel = (ids) => idb('messages', 'readwrite', (s) => { ids.forEach((i) => s.delete(i)); });
 const msgClear = () => idb('messages', 'readwrite', (s) => s.clear());
 
-let settings = { customUrl: 'http://localhost:8008', ttsEngine: 'gemini', geminiVoice: 'Puck', geminiTtsModel: 'gemini-3.8-flash-tts', geminiKey: '', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
+let settings = {
+  charName: 'Childe',
+  charTraits: 'Childe (Tartaglia), the Eleventh of the Fatui Harbingers from Genshin Impact. Cheerful, charming, teasing and endlessly competitive, always itching for a spar or a challenge. Secretly a doting older brother who brings up his younger siblings. Can go suddenly cold and serious, but is never cruel to the user.',
+  voiceStyle: 'a charming, energetic young man',
+  customUrl: 'http://localhost:8008', ttsEngine: 'gemini', geminiVoice: 'Puck', geminiTtsModel: 'gemini-3.8-flash-tts', geminiKey: '', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
 
 /* ---------------- UI helpers ---------------- */
 const sub = $('#subtitle');
@@ -456,7 +472,7 @@ async function loadModel(files) {
 
 /* ---------------- emotions & animation state ---------------- */
 const EMOTIONS = {
-  neutral:   { tilt: 0,    pitch: 0,     m: {} },
+  neutral:   { tilt: 0,    pitch: 0,     m: { mouth_smile_small: 0.55, '口角上げ': 0.3 } },   // a very slight resting smile
   happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3, eyes_smiling_open: 0.7, mouth_smile_small: 0.7, brows_smile: 0.8 } },
   playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6, eyes_smiling_open: 0.4, mouth_smile_small: 0.6, brows_smile: 0.5 } },
   smug:      { tilt: -0.14, pitch: 0.05, m: { 'にこり': 0.4, 'ジト目': 0.5, eyes_half_closed: 0.5, mouth_smile_small: 0.5 } },
@@ -546,15 +562,16 @@ async function playAudioBuffer(buf) {
 const statusEl = $('#status');
 const setStatus = (t) => { statusEl.textContent = t || ''; };
 
-const GEMINI_DIRECTIONS = {
-  neutral:   'Say in a friendly, easygoing, slightly cocky young man\'s voice',
-  happy:     'Say cheerfully, with a warm grin in the voice',
-  playful:   'Say in a playful, teasing, cocky tone',
-  smug:      'Say smugly, with a confident smirk',
-  serious:   'Say in a calm, low, serious tone, a little dangerous',
-  angry:     'Say sharply, with cold controlled anger',
-  surprised: 'Say with genuine surprise',
-  sad:       'Say softly and a little sadly',
+// delivery styles go in speechMetadata.style (not in the spoken text, or the model reads them out loud)
+const GEMINI_STYLES = {
+  neutral:   'relaxed and friendly',
+  happy:     'cheerful, with a warm grin in the voice',
+  playful:   'playful and teasing',
+  smug:      'smug, with a confident smirk',
+  serious:   'calm, low and serious',
+  angry:     'sharp, with cold controlled anger',
+  surprised: 'genuinely surprised',
+  sad:       'soft and a little sad',
 };
 
 function geminiVoiceKey() {
@@ -563,21 +580,21 @@ function geminiVoiceKey() {
 
 async function geminiTTS(text, emo, voice) {
   const model = settings.geminiTtsModel || 'gemini-3.8-flash-tts';
-  const dir = GEMINI_DIRECTIONS[emo] || GEMINI_DIRECTIONS.neutral;
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiVoiceKey() },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `${dir}: ${text}` }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || settings.geminiVoice || 'Puck' } } },
-        },
-      }),
-    }
-  );
+  const style = [(settings.voiceStyle || '').trim(), GEMINI_STYLES[emo] || GEMINI_STYLES.neutral].filter(Boolean).join(', ');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const post = (part) => fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiVoiceKey() },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [part] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || settings.geminiVoice || 'Puck' } } },
+      },
+    }),
+  });
+  let r = await post({ text, speechMetadata: { style } });
+  if (!r.ok && r.status === 400) r = await post({ text });   // if this model rejects the style field, just speak the text plainly
   if (!r.ok) throw new Error('Gemini voice ' + r.status + ': ' + (await r.text()).slice(0, 160));
   const d = await r.json();
   const part = (d.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData);
@@ -585,8 +602,9 @@ async function geminiTTS(text, emo, voice) {
   const bytes = Uint8Array.from(atob(part.inlineData.data), (c) => c.charCodeAt(0));
   const mime = part.inlineData.mimeType || '';
   ensureAudio();
-  if (/wav|mpeg|mp3|ogg/i.test(mime)) return actx.decodeAudioData(bytes.buffer);
-  // default: raw 16-bit little-endian mono PCM, usually 24 kHz
+  const isWav = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;   // "RIFF"
+  if (isWav || /wav|mpeg|mp3|ogg/i.test(mime)) return actx.decodeAudioData(bytes.buffer);
+  // otherwise raw 16-bit little-endian mono PCM, usually 24 kHz
   const rate = +((mime.match(/rate=(\d+)/) || [])[1]) || 24000;
   const pcm = new Int16Array(bytes.buffer, 0, bytes.byteLength >> 1);
   const buf = actx.createBuffer(1, pcm.length, rate);
@@ -694,8 +712,8 @@ function tick() {
       look.eyeYaw = nx * 0.16;                       // eyes follow the cursor too
       look.eyePitch = ny > 0 ? ny * 0.055 : ny * 0.045;
     } else { look.yaw = 0; look.pitch = 0; look.eyeYaw = 0; look.eyePitch = 0; }
-    if (holding) pat = 1; else pat = Math.max(0, pat - dt * 4);
-    patS += (pat - patS) * (1 - Math.exp(-dt * (pat > patS ? 12 : 14)));
+    if (holding) pat = 1; else pat = Math.max(0, pat - dt * 3);
+    patS += (pat - patS) * (1 - Math.exp(-dt * (pat > patS ? 8 : 9)));
     const lookGain = 1 - 0.7 * patS;                // he stops following you while being patted
     const k1 = 1 - Math.exp(-dt * 12), k2 = 1 - Math.exp(-dt * 8);
     look.sy += (look.yaw * lookGain - look.sy) * k1;        // two soft stages = a tiny delay that doesn't feel mechanical
@@ -725,8 +743,8 @@ function tick() {
     setMorph('まばたき', bl);
     setMorph('eyes_close', bl);
     const mix = (n, v) => setMorph(n, Math.max((curMorph[n] || 0) * (1 - patS), v));   // keep the current mood underneath
-    mix('eyes_smiling_open', patS);                      // eyes narrowed in a smile, still open
-    mix('eyes_half_closed', patS * 0.4);
+    mix('eyes_smiling_open', patS * 0.8);                // eyes narrowed in a smile, still open
+    mix('eyes_half_closed', patS * 0.12);
     setMorph('mouth_smile', patS);                       // closed smile
     mix('mouth_smile_small', patS * 0.6);
     setMorph('brows_smile', Math.max(curMorph.brows_smile || 0, patS));
@@ -807,17 +825,27 @@ async function llm(system, messages, maxTokens = 400) {
 }
 
 function buildSystem(summary) {
-  return `You are playing Childe (Tartaglia), the Eleventh of the Fatui Harbingers from Genshin Impact, as a chat companion. This is a fan-made birthday gift for ${settings.name || 'a friend'}, so be warm and fun with them.
+  const you = settings.name || 'the user';
+  const who = (settings.charName || '').trim() || 'a friendly companion';
+  const traits = (settings.charTraits || '').trim() || 'Warm, curious and playful.';
+  return `You are roleplaying ${who} as a chat companion for ${you}. Stay fully in character at all times.
 
-Personality: cheerful, charming, teasing, endlessly competitive, always itching for a spar or a challenge. Secretly a doting older brother who brings up his younger siblings. He can go suddenly cold and serious, but never cruel to ${settings.name || 'the user'}.
+Who you are and how you talk:
+${traits}
 
 Style: spoken dialogue only, 1 to 3 short sentences. No stage directions, no asterisks, no emojis, no hashtags.
 
 Reply with ONLY a JSON object, nothing else:
-{"text": "what he says", "emotion": "<one of: neutral, happy, playful, smug, serious, angry, surprised, sad>"}
+{"text": "what you say", "emotion": "<one of: neutral, happy, playful, smug, serious, angry, surprised, sad>"}
 
-${summary ? 'Things you remember about your past conversations:\n' + summary : ''}`;
+${summary ? 'Things you remember about your past conversations with ' + you + ':\n' + summary : ''}`;
 }
+
+// memory is kept per character
+const syncTitle = () => { document.title = (settings.charName || '').trim() || 'Companion'; };
+const charKey = () => ((settings.charName || '').trim().toLowerCase() || 'default');
+const summaryKey = () => 'summary:' + charKey();
+const charMsgs = async () => (await msgAll()).filter((m) => (m.char || charKey()) === charKey());
 
 function parseReply(raw) {
   try {
@@ -829,19 +857,19 @@ function parseReply(raw) {
 }
 
 async function compactMemory() {
-  const all = await msgAll();
+  const all = await charMsgs();
   if (all.length <= MAX_MESSAGES) return;
   const old = all.slice(0, COMPACT_COUNT);
-  const prev = (await kvGet('summary')) || '';
+  const prev = (await kvGet(summaryKey())) || '';
   const transcript = old
-    .map((m) => (m.role === 'user' ? 'User: ' : 'Childe: ') + (m.role === 'user' ? m.content : parseReply(m.content).text))
+    .map((m) => (m.role === 'user' ? 'User: ' : (settings.charName || 'Character') + ': ') + (m.role === 'user' ? m.content : parseReply(m.content).text))
     .join('\n');
   const out = await llm(
     'You maintain long-term memory notes for a chat companion. Merge the existing notes with the new conversation into a short bullet list (max 15 bullets) of durable facts: the user\'s name, preferences, pets, in-jokes, promises, and notable moments. Drop small talk. Output only the bullets.',
     [{ role: 'user', content: `Existing notes:\n${prev || '(none)'}\n\nNew conversation:\n${transcript}` }],
     600
   );
-  await kvSet('summary', out.trim());
+  await kvSet(summaryKey(), out.trim());
   await msgDel(old.map((m) => m.id));
 }
 
@@ -858,16 +886,16 @@ async function send() {
   ensureAudio();
   say('…', 'dim');
   try {
-    const history = (await msgAll()).map((m) => ({ role: m.role, content: m.content }));
+    const history = (await charMsgs()).map((m) => ({ role: m.role, content: m.content }));
     history.push({ role: 'user', content: text });
-    const raw = await llm(buildSystem(await kvGet('summary')), history);
+    const raw = await llm(buildSystem(await kvGet(summaryKey())), history);
     const reply = parseReply(raw);
 
     emotion = reply.emotion;
     setStatus('');
     say(reply.text);
-    await msgAdd({ role: 'user', content: text, t: Date.now() });
-    await msgAdd({ role: 'assistant', content: JSON.stringify(reply), t: Date.now() });
+    await msgAdd({ role: 'user', content: text, char: charKey(), t: Date.now() });
+    await msgAdd({ role: 'assistant', content: JSON.stringify(reply), char: charKey(), t: Date.now() });
 
     const audio = await getVoiceAudio(reply.text, reply.emotion);
     if (audio) await playAudioBuffer(audio);
@@ -889,7 +917,7 @@ $('#msg').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); })
 
 /* ---------------- settings dialog ---------------- */
 const dlg = $('#settings');
-const fields = ['customUrl', 'ttsEngine', 'geminiVoice', 'geminiKey', 'geminiTtsModel', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
+const fields = ['charName', 'charTraits', 'voiceStyle', 'customUrl', 'ttsEngine', 'geminiVoice', 'geminiKey', 'geminiTtsModel', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
 $('#gear').addEventListener('click', () => {
   fields.forEach((f) => { $('#' + f).value = settings[f] ?? ''; });
   dlg.showModal();
@@ -898,6 +926,7 @@ $('#save').addEventListener('click', async () => {
   fields.forEach((f) => { settings[f] = $('#' + f).value.trim(); });
   settings.armDrop = parseFloat(settings.armDrop) || 0;
   await kvSet('settings', settings);
+  syncTitle();
   dlg.close();
   if (!mesh) say('Now pick the model folder in settings.', 'dim');
   else say('Saved. Say hi!', 'dim');
@@ -910,16 +939,16 @@ $('#testVoice').addEventListener('click', async () => {
     if (!geminiVoiceKey()) throw new Error('add a Gemini key first');
     ensureAudio();
     setStatus('Asking Gemini…');
-    const buf = await geminiTTS('Heh, there you are. Ready for a little fight? Just kidding. Happy birthday!', 'playful', settings.geminiVoice);
+    const buf = await geminiTTS(`Hey${settings.name ? ', ' + settings.name : ''}. This is what I sound like. So, what are we getting into today?`, 'playful', settings.geminiVoice);
     setStatus('');
     await playAudioBuffer(buf);
   } catch (e) { setStatus('Test failed: ' + e.message); }
   btn.disabled = false;
 });
 $('#wipe').addEventListener('click', async () => {
-  if (!confirm('Erase everything he remembers?')) return;
-  await msgClear();
-  await kvSet('summary', '');
+  if (!confirm('Erase everything this character remembers?')) return;
+  await msgDel((await charMsgs()).map((m) => m.id));
+  await kvSet(summaryKey(), '');
   say('Memory cleared.', 'dim');
 });
 $('#modelFiles').addEventListener('change', async (e) => {
@@ -941,6 +970,7 @@ $('#modelFiles').addEventListener('change', async (e) => {
   try {
     const s = await kvGet('settings');
     if (s) settings = { ...settings, ...s };
+    syncTitle();
     const bundled = await loadBundledModel().catch((e) => { console.warn('bundled model failed', e); return false; });
     if (!bundled) {
       const files = await kvGet('modelFiles');

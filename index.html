@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Childe</title>
+<style>
+  :root {
+    --bg1: #0a1422;
+    --bg2: #12304a;
+    --ink: #eef3f6;
+    --muted: #8fa6b8;
+    --hydro: #43d2e6;
+    --mask: #d94f4f;
+    --panel: rgba(10, 20, 34, 0.82);
+    --line: rgba(67, 210, 230, 0.28);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(120% 90% at 50% 20%, var(--bg2) 0%, var(--bg1) 70%);
+    color: var(--ink);
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  canvas#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #subtitle {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: 92px; width: min(640px, calc(100% - 32px));
+    background: var(--panel); border: 1px solid var(--line);
+    border-left: 4px solid var(--mask);
+    border-radius: 6px; padding: 12px 16px;
+    font-size: 17px; line-height: 1.45; min-height: 52px;
+    backdrop-filter: blur(6px);
+  }
+  #subtitle.err { border-left-color: #ffb347; color: #ffd9a0; font-size: 14px; }
+  #subtitle.dim { color: var(--muted); }
+
+  #bar {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: 20px; width: min(640px, calc(100% - 32px));
+    display: flex; gap: 8px;
+  }
+  #bar input {
+    flex: 1; min-width: 0; padding: 14px 16px; font-size: 16px;
+    background: var(--panel); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  #bar input:focus-visible, button:focus-visible { outline: 2px solid var(--hydro); outline-offset: 2px; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 6px; padding: 0 18px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  }
+  button.primary { background: var(--hydro); color: #06202a; border-color: var(--hydro); font-weight: 700; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #gear { position: fixed; top: 14px; right: 14px; height: 40px; width: 40px; padding: 0; font-size: 18px; }
+
+  dialog {
+    background: #0e1c2e; color: var(--ink); border: 1px solid var(--line);
+    border-radius: 8px; padding: 22px; width: min(460px, calc(100% - 24px));
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+  dialog h2 { margin: 0 0 14px; font-size: 20px; }
+  label { display: block; margin: 12px 0 4px; font-size: 14px; color: var(--muted); }
+  dialog select,
+  dialog input[type=text], dialog input[type=password], dialog input[type=number] {
+    width: 100%; padding: 9px 10px; font-size: 15px; border-radius: 5px;
+    background: #091422; color: var(--ink); border: 1px solid var(--line);
+  }
+  .hint { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+  .row { display: flex; gap: 8px; margin-top: 18px; justify-content: flex-end; }
+  .row button { height: 38px; }
+  #modelStatus { font-size: 13px; color: var(--hydro); margin-top: 6px; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<button id="gear" title="Settings" aria-label="Settings">⚙</button>
+<div id="subtitle" class="dim">Open settings (top right) and add your keys and model folder to get started.</div>
+<div id="bar">
+  <input id="msg" type="text" placeholder="Say something…" autocomplete="off">
+  <button id="send" class="primary" style="height:48px">Send</button>
+</div>
+
+<dialog id="settings">
+  <h2>Settings</h2>
+
+  <label for="name">Your name</label>
+  <input id="name" type="text" placeholder="so he knows who he's talking to">
+
+  <label for="provider">Chat provider (both have free tiers, no card)</label>
+  <select id="provider">
+    <option value="gemini">Google Gemini: aistudio.google.com/apikey</option>
+    <option value="groq">Groq: console.groq.com/keys</option>
+  </select>
+
+  <label for="apiKey">API key</label>
+  <input id="apiKey" type="password" placeholder="paste your free key">
+  <div class="hint">Stays in this browser (IndexedDB) and only goes to the provider you picked.</div>
+
+  <label for="llmModel">Chat model (blank = default)</label>
+  <input id="llmModel" type="text" placeholder="gemini-flash-latest or openai/gpt-oss-120b">
+
+  <label for="elKey">ElevenLabs API key (optional)</label>
+  <input id="elKey" type="password">
+
+  <label for="voiceId">ElevenLabs voice ID</label>
+  <input id="voiceId" type="text" placeholder="from your Voice Design voice">
+  <div class="hint">Leave either ElevenLabs field empty to use the browser's built-in voice.</div>
+
+  <label for="elModel">ElevenLabs model</label>
+  <input id="elModel" type="text" value="eleven_flash_v2_5">
+
+  <label for="armDrop">Arm drop (radians)</label>
+  <input id="armDrop" type="number" step="0.1" value="1.0">
+  <div class="hint">If the model stands in a T-pose, this lowers the arms. Use 0 if already A-posed, negative if the arms go up.</div>
+
+  <label for="modelFiles">Model folder (only needed if model/model.pmx isn't bundled with the page)</label>
+  <input id="modelFiles" type="file" webkitdirectory multiple>
+  <div id="modelStatus"></div>
+
+  <div class="row">
+    <button id="wipe">Clear memory</button>
+    <button id="save" class="primary">Save</button>
+  </div>
+</dialog>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { MMDLoader } from 'three/addons/loaders/MMDLoader.js';
+
+const $ = (s) => document.querySelector(s);
+
+// three's FileLoader calls fetch(new Request(...)). Some sandboxed previews proxy fetch through
+// postMessage and can't clone a Request object, so hand fetch a plain url + options instead.
+// Harmless on normal hosting.
+const _fetch = window.fetch.bind(window);
+window.fetch = (input, init) => {
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    return _fetch(input.url, {
+      method: input.method,
+      headers: Object.fromEntries(input.headers.entries()),
+      credentials: input.credentials,
+      ...init,
+    });
+  }
+  return _fetch(input, init);
+};
+
+/* ---------------- config ---------------- */
+const MAX_MESSAGES = 40;     // compact when history grows past this
+const COMPACT_COUNT = 20;    // how many oldest messages get folded into the summary
+
+/* ---------------- IndexedDB ---------------- */
+const dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('childe-bot', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('kv');
+    r.result.createObjectStore('messages', { keyPath: 'id', autoIncrement: true });
+  };
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function idb(store, mode, fn) {
+  const db = await dbp;
+  return new Promise((res, rej) => {
+    const t = db.transaction(store, mode);
+    const r = fn(t.objectStore(store));
+    t.oncomplete = () => res(r && r.result);
+    t.onerror = () => rej(t.error);
+  });
+}
+const kvGet = (k) => idb('kv', 'readonly', (s) => s.get(k));
+const kvSet = (k, v) => idb('kv', 'readwrite', (s) => s.put(v, k));
+const msgAll = () => idb('messages', 'readonly', (s) => s.getAll());
+const msgAdd = (m) => idb('messages', 'readwrite', (s) => s.add(m));
+const msgDel = (ids) => idb('messages', 'readwrite', (s) => { ids.forEach((i) => s.delete(i)); });
+const msgClear = () => idb('messages', 'readwrite', (s) => s.clear());
+
+let settings = { name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
+
+/* ---------------- UI helpers ---------------- */
+const sub = $('#subtitle');
+function say(text, cls = '') { sub.textContent = text; sub.className = cls; }
+
+/* ---------------- three.js scene ---------------- */
+const canvas = $('#stage');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 1000);
+scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+const key = new THREE.DirectionalLight(0xbfe9ff, 1.2);
+key.position.set(-20, 40, 50);
+scene.add(key);
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+/* ---------------- avatar ---------------- */
+let mesh = null;
+const bones = {};
+const baseQ = {};
+const BONE_NAMES = { head: '頭', neck: '首', upper: '上半身', upper2: '上半身2', lArm: '左腕', rArm: '右腕' };
+const tmpQ = new THREE.Quaternion();
+const tmpE = new THREE.Euler();
+
+// Files you put in model/ next to index.html. Add any extra texture names here if the model needs them.
+const BUNDLED_FILES = ['hair.jpg', 'hair_s.jpg', 'skin.jpg', 'spa_h.png', 'toon_defo.jpg',
+  '服.png', '服内.png', '肌.png', '表情.png', '面1.png', '髪.png'];
+
+const TEXTURE_EXT = /\.(png|jpe?g|bmp|tga|gif|webp)$/i;
+const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const norm = (n) => n.normalize('NFC').toLowerCase();
+const stem = (n) => n.replace(/\.[^.]+$/, '');
+
+// Builds a loader whose texture lookups ignore folders, letter case, and .bmp/.jpg/.png differences.
+// lookup(name) -> real URL or undefined. Textures that can't be found become transparent instead of white.
+function makeManager(lookup) {
+  const mgr = new THREE.LoadingManager();
+  mgr.setURLModifier((url) => {
+    if (/^(data|blob):/.test(url)) return url;
+    let u = url;
+    try { u = decodeURIComponent(url); } catch (e) { /* keep raw */ }
+    const base = u.split(/[\\/]/).pop();
+    const hit = lookup(base);
+    if (hit) return hit;
+    if (!TEXTURE_EXT.test(base)) return url;           // the .pmx itself when bundled
+    console.warn('Missing texture, using transparent:', base);
+    return BLANK_PNG;
+  });
+  return mgr;
+}
+
+function lookupIn(entries) {   // entries: [[fileName, url], ...]
+  return (base) => {
+    const n = norm(base), st = stem(n);
+    const exact = entries.find(([f]) => norm(f) === n);
+    if (exact) return exact[1];
+    const loose = entries.find(([f]) => stem(norm(f)) === st && TEXTURE_EXT.test(f));
+    return loose && loose[1];
+  };
+}
+
+const BLANK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==';
+
+// Reads the texture file names out of a PMX so we can find them even if the
+// download was re-encoded (.bmp -> .jpg), flattened, or has different letter case.
+function pmxTextureNames(buf) {
+  const d = new DataView(buf);
+  let o = 8;
+  const n = d.getUint8(o++);
+  const g = []; for (let i = 0; i < n; i++) g.push(d.getUint8(o++));
+  const [enc, addl, vi, , , bi] = g;
+  const dec = new TextDecoder(enc === 0 ? 'utf-16le' : 'utf-8');
+  const text = () => { const l = d.getInt32(o, true); o += 4; const s = dec.decode(new Uint8Array(buf, o, l)); o += l; return s; };
+  text(); text(); text(); text();
+  const vc = d.getInt32(o, true); o += 4;
+  const wsize = { 0: bi, 1: 2 * bi + 4, 2: 4 * bi + 16, 3: 2 * bi + 40, 4: 4 * bi + 16 };
+  for (let i = 0; i < vc; i++) { o += 32 + 16 * addl; const wt = d.getUint8(o++); o += wsize[wt]; o += 4; }
+  const fc = d.getInt32(o, true); o += 4; o += fc * vi;
+  const tc = d.getInt32(o, true); o += 4;
+  const names = [];
+  for (let i = 0; i < tc; i++) names.push(text());
+  return names;
+}
+
+async function urlExists(u) {
+  try { return (await fetch(encodeURI(u), { method: 'HEAD' })).ok; } catch (e) { return false; }
+}
+
+async function resolveBundledTextures(buf) {
+  const map = new Map();
+  await Promise.all(pmxTextureNames(buf).map(async (name) => {
+    const norm = name.replace(/\\/g, '/');
+    const base = norm.split('/').pop();
+    const stem = base.replace(/\.[^.]+$/, '');
+    const own = (base.match(/\.[^.]+$/) || [''])[0];
+    const dir0 = norm.slice(0, norm.length - base.length);
+    const cands = new Set();
+    for (const dir of [dir0, '', 'tex/', 'sph/', 'toon/'])
+      for (const ext of [own, '.png', '.jpg', '.jpeg', '.bmp', '.tga', '.webp'])
+        for (const nm of [stem, stem.toLowerCase()])
+          cands.add('model/' + dir + nm + ext);
+    for (const c of cands) if (await urlExists(c)) { map.set(base.toLowerCase(), c); return; }
+    console.warn('Texture not found, leaving it blank:', name);
+  }));
+  return map;
+}
+
+function makeLoader(map, stemMap) {
+  const mgr = new THREE.LoadingManager();
+  mgr.setURLModifier((url) => {
+    if (/^(data|blob):/.test(url)) return url;
+    let u = url;
+    try { u = decodeURIComponent(url); } catch (e) { /* keep raw */ }
+    const base = u.split(/[\\/]/).pop().toLowerCase();
+    return map.get(base) || (stemMap && stemMap.get(base.replace(/\.[^.]+$/, ''))) || BLANK;
+  });
+  const loader = new MMDLoader(mgr);
+  loader.setResourcePath('model/');
+  return loader;
+}
+
+async function loadBundledModel() {
+  // optional: put your PMX + textures in model/ next to index.html and name the PMX model.pmx
+  const r = await fetch('model/model.pmx').catch(() => null);
+  if (!r || !r.ok) return false;
+  const buf = await r.arrayBuffer();
+  const map = await resolveBundledTextures(buf);
+  map.set('model.pmx', URL.createObjectURL(new Blob([buf])));
+  const m = await new Promise((res, rej) => makeLoader(map).load('model/model.pmx', res, undefined, rej));
+  attachModel(m);
+  return true;
+}
+
+function attachModel(m) {
+  if (mesh) scene.remove(mesh);
+  mesh = m;
+  scene.add(mesh);
+  for (const k in BONE_NAMES) {
+    const b = mesh.skeleton.bones.find((x) => x.name === BONE_NAMES[k]);
+    bones[k] = b || null;
+    if (b) baseQ[k] = b.quaternion.clone();
+  }
+  const box = new THREE.Box3().setFromObject(mesh);
+  const h = box.max.y - box.min.y;
+  const ty = box.min.y + h * 0.8;
+  camera.position.set(0, ty, h * 0.9);
+  camera.lookAt(0, ty, 0);
+}
+
+async function loadModel(files) {
+  const list = [...files];
+  const pmx = list.find((f) => /\.pmx$/i.test(f.name));
+  if (!pmx) throw new Error('No .pmx file found in that folder.');
+  const map = new Map(), stemMap = new Map();
+  list.forEach((f) => {
+    const url = URL.createObjectURL(f);
+    const n = f.name.toLowerCase();
+    map.set(n, url);
+    stemMap.set(n.replace(/\.[^.]+$/, ''), url);   // lets skin.bmp find skin.jpg
+  });
+  const m = await new Promise((res, rej) => makeLoader(map, stemMap).load('model/' + pmx.name, res, undefined, rej));
+  attachModel(m);
+}
+
+/* ---------------- emotions & animation state ---------------- */
+const EMOTIONS = {
+  neutral:   { tilt: 0,    pitch: 0,     m: {} },
+  happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3 } },
+  playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6 } },
+  smug:      { tilt: -0.14, pitch: 0.05, m: { 'にこり': 0.4, 'ジト目': 0.5 } },
+  serious:   { tilt: 0,    pitch: 0.07,  m: { '真面目': 1 } },
+  angry:     { tilt: 0,    pitch: 0.06,  m: { '怒り': 0.9 } },
+  surprised: { tilt: 0.04, pitch: -0.08, m: { '驚き': 0.9 } },
+  sad:       { tilt: 0.12, pitch: 0.08,  m: { '困る': 0.9 } },
+};
+let emotion = 'neutral';
+const cur = { tilt: 0, pitch: 0, yaw: 0 };
+const curMorph = {};
+let blink = 0, nextBlink = 2, mouseX = 0;
+addEventListener('pointermove', (e) => { mouseX = (e.clientX / innerWidth - 0.5) * 2; });
+
+function setMorph(name, v) {
+  if (!mesh || !mesh.morphTargetDictionary) return;
+  const i = mesh.morphTargetDictionary[name];
+  if (i !== undefined) mesh.morphTargetInfluences[i] = v;
+}
+function rot(bone, x, y, z) {
+  const b = bones[bone];
+  if (!b) return;
+  tmpQ.setFromEuler(tmpE.set(x, y, z));
+  b.quaternion.copy(baseQ[bone]).multiply(tmpQ);
+}
+
+/* ---------------- audio / lip sync ---------------- */
+let actx = null, analyser = null, analyserBuf = null;
+let audioPlaying = false, fakeSpeaking = false;
+let level = 0;
+
+function ensureAudio() {
+  if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = actx.createAnalyser();
+  analyser.fftSize = 1024;
+  analyserBuf = new Uint8Array(analyser.fftSize);
+  analyser.connect(actx.destination);
+}
+
+async function elevenTTS(text) {
+  const body = { text, model_id: settings.elModel || 'eleven_flash_v2_5' };
+  if (!/v3/i.test(body.model_id)) {
+    const st = { serious: 0.8, angry: 0.6, sad: 0.7 }[emotion] ?? 0.4;
+    body.voice_settings = { stability: st, similarity_boost: 0.75, style: 0.3 };
+  }
+  const r = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(settings.voiceId)}?output_format=mp3_44100_128`,
+    { method: 'POST', headers: { 'xi-api-key': settings.elKey, 'content-type': 'application/json' }, body: JSON.stringify(body) }
+  );
+  if (!r.ok) throw new Error('ElevenLabs ' + r.status + ': ' + (await r.text()).slice(0, 160));
+  return r.arrayBuffer();
+}
+
+async function playBuffer(arr) {
+  ensureAudio();
+  const buf = await actx.decodeAudioData(arr);
+  const src = actx.createBufferSource();
+  src.buffer = buf;
+  src.connect(analyser);
+  audioPlaying = true;
+  await new Promise((res) => { src.onended = res; src.start(); });
+  audioPlaying = false;
+}
+
+function browserSpeak(text) {
+  return new Promise((res) => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.pitch = 1.1;
+    u.onstart = () => { fakeSpeaking = true; };
+    u.onend = u.onerror = () => { fakeSpeaking = false; res(); };
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  });
+}
+
+/* ---------------- main loop ---------------- */
+const clock = new THREE.Clock();
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const t = clock.elapsedTime;
+
+  // mouth level
+  let target = 0;
+  if (audioPlaying && analyser) {
+    analyser.getByteTimeDomainData(analyserBuf);
+    let sum = 0;
+    for (let i = 0; i < analyserBuf.length; i++) { const v = (analyserBuf[i] - 128) / 128; sum += v * v; }
+    target = Math.min(1, Math.sqrt(sum / analyserBuf.length) * 5);
+  } else if (fakeSpeaking) {
+    target = 0.35 + 0.4 * Math.abs(Math.sin(t * 13));
+  }
+  level += (target - level) * (1 - Math.exp(-dt * 25));
+
+  if (mesh) {
+    const k = 1 - Math.exp(-dt * 5);
+    const e = EMOTIONS[emotion] || EMOTIONS.neutral;
+    cur.tilt += (e.tilt - cur.tilt) * k;
+    cur.pitch += (e.pitch - cur.pitch) * k;
+    cur.yaw += (mouseX * 0.18 - cur.yaw) * k;
+
+    // emotion morphs
+    const names = new Set([...Object.keys(curMorph), ...Object.keys(e.m)]);
+    names.forEach((n) => {
+      curMorph[n] = (curMorph[n] || 0) + ((e.m[n] || 0) - (curMorph[n] || 0)) * k;
+      setMorph(n, curMorph[n]);
+    });
+
+    // blink
+    nextBlink -= dt;
+    if (nextBlink <= 0) { blink = 1; nextBlink = 2 + Math.random() * 3.5; }
+    blink = Math.max(0, blink - dt * 7);
+    setMorph('まばたき', Math.sin(blink * Math.PI));
+
+    // mouth
+    setMorph('あ', level * 0.9);
+    setMorph('お', level * 0.35 * (0.5 + 0.5 * Math.sin(t * 9)));
+
+    // bones
+    const idleX = Math.sin(t * 0.9) * 0.015;
+    const idleZ = Math.sin(t * 0.6) * 0.02;
+    const nod = level * 0.05;
+    rot('head', cur.pitch + idleX + nod, cur.yaw, cur.tilt + idleZ);
+    rot('neck', (cur.pitch + idleX) * 0.4, cur.yaw * 0.4, (cur.tilt + idleZ) * 0.4);
+    rot('upper', Math.sin(t * 1.3) * 0.01, cur.yaw * 0.15, Math.sin(t * 0.5) * 0.01);
+    rot('upper2', Math.sin(t * 1.3 + 0.5) * 0.012, 0, 0);
+    const d = Number(settings.armDrop) || 0;
+    rot('lArm', 0, 0, -d);
+    rot('rArm', 0, 0, d);
+  }
+  renderer.render(scene, camera);
+}
+tick();
+
+/* ---------------- LLM ---------------- */
+const DEFAULT_MODELS = { gemini: 'gemini-flash-latest', groq: 'openai/gpt-oss-120b' };
+
+async function llm(system, messages, maxTokens = 400) {
+  const provider = settings.provider || 'gemini';
+  const model = settings.llmModel || DEFAULT_MODELS[provider];
+  // thinking-style models spend part of the budget on reasoning, so leave headroom
+  const budget = maxTokens + 800;
+
+  if (provider === 'groq') {
+    const body = {
+      model,
+      max_tokens: budget,
+      messages: [{ role: 'system', content: system }, ...messages],
+    };
+    if (/gpt-oss/i.test(model)) body.reasoning_effort = 'low';
+    const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + settings.apiKey },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error('Groq ' + r.status + ': ' + (await r.text()).slice(0, 200));
+    const d = await r.json();
+    return d.choices?.[0]?.message?.content || '';
+  }
+
+  // Gemini
+  const r = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': settings.apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: messages.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        })),
+        generationConfig: { maxOutputTokens: budget },
+      }),
+    }
+  );
+  if (!r.ok) throw new Error('Gemini ' + r.status + ': ' + (await r.text()).slice(0, 200));
+  const d = await r.json();
+  return (d.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+}
+
+function buildSystem(summary) {
+  return `You are playing Childe (Tartaglia), the Eleventh of the Fatui Harbingers from Genshin Impact, as a chat companion. This is a fan-made birthday gift for ${settings.name || 'a friend'}, so be warm and fun with them.
+
+Personality: cheerful, charming, teasing, endlessly competitive, always itching for a spar or a challenge. Secretly a doting older brother who brings up his younger siblings. He can go suddenly cold and serious, but never cruel to ${settings.name || 'the user'}.
+
+Style: spoken dialogue only, 1 to 3 short sentences. No stage directions, no asterisks, no emojis, no hashtags.
+
+Reply with ONLY a JSON object, nothing else:
+{"text": "what he says", "emotion": "<one of: neutral, happy, playful, smug, serious, angry, surprised, sad>"}
+
+${summary ? 'Things you remember about your past conversations:\n' + summary : ''}`;
+}
+
+function parseReply(raw) {
+  try {
+    const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
+    const j = JSON.parse(raw.slice(a, b + 1));
+    if (j && typeof j.text === 'string') return { text: j.text, emotion: EMOTIONS[j.emotion] ? j.emotion : 'neutral' };
+  } catch (e) { /* fall through */ }
+  return { text: raw.trim(), emotion: 'neutral' };
+}
+
+async function compactMemory() {
+  const all = await msgAll();
+  if (all.length <= MAX_MESSAGES) return;
+  const old = all.slice(0, COMPACT_COUNT);
+  const prev = (await kvGet('summary')) || '';
+  const transcript = old
+    .map((m) => (m.role === 'user' ? 'User: ' : 'Childe: ') + (m.role === 'user' ? m.content : parseReply(m.content).text))
+    .join('\n');
+  const out = await llm(
+    'You maintain long-term memory notes for a chat companion. Merge the existing notes with the new conversation into a short bullet list (max 15 bullets) of durable facts: the user\'s name, preferences, pets, in-jokes, promises, and notable moments. Drop small talk. Output only the bullets.',
+    [{ role: 'user', content: `Existing notes:\n${prev || '(none)'}\n\nNew conversation:\n${transcript}` }],
+    600
+  );
+  await kvSet('summary', out.trim());
+  await msgDel(old.map((m) => m.id));
+}
+
+/* ---------------- chat flow ---------------- */
+let busy = false;
+async function send() {
+  const input = $('#msg');
+  const text = input.value.trim();
+  if (!text || busy) return;
+  if (!settings.apiKey) { say('Add a free API key in settings first.', 'err'); return; }
+  busy = true;
+  $('#send').disabled = true;
+  input.value = '';
+  ensureAudio();
+  say('…', 'dim');
+  try {
+    const history = (await msgAll()).map((m) => ({ role: m.role, content: m.content }));
+    history.push({ role: 'user', content: text });
+    const raw = await llm(buildSystem(await kvGet('summary')), history);
+    const reply = parseReply(raw);
+
+    let audio = null;
+    if (settings.elKey && settings.voiceId) {
+      emotion = reply.emotion;
+      try { audio = await elevenTTS(reply.text); }
+      catch (e) { console.warn(e); say('Voice failed, using browser voice. ' + e.message, 'err'); }
+    }
+
+    emotion = reply.emotion;
+    if (!(sub.className === 'err')) say(reply.text);
+    await msgAdd({ role: 'user', content: text, t: Date.now() });
+    await msgAdd({ role: 'assistant', content: JSON.stringify(reply), t: Date.now() });
+
+    if (audio) await playBuffer(audio);
+    else await browserSpeak(reply.text);
+    setTimeout(() => { if (!busy) emotion = 'neutral'; }, 1500);
+
+    compactMemory().catch((e) => console.warn('compaction failed', e));
+  } catch (e) {
+    console.error(e);
+    say(e.message, 'err');
+  } finally {
+    busy = false;
+    $('#send').disabled = false;
+    input.focus();
+  }
+}
+$('#send').addEventListener('click', send);
+$('#msg').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+
+/* ---------------- settings dialog ---------------- */
+const dlg = $('#settings');
+const fields = ['name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
+$('#gear').addEventListener('click', () => {
+  fields.forEach((f) => { $('#' + f).value = settings[f] ?? ''; });
+  dlg.showModal();
+});
+$('#save').addEventListener('click', async () => {
+  fields.forEach((f) => { settings[f] = $('#' + f).value.trim(); });
+  settings.armDrop = parseFloat(settings.armDrop) || 0;
+  await kvSet('settings', settings);
+  dlg.close();
+  if (!mesh) say('Now pick the model folder in settings.', 'dim');
+  else say('Saved. Say hi!', 'dim');
+});
+$('#wipe').addEventListener('click', async () => {
+  if (!confirm('Erase everything he remembers?')) return;
+  await msgClear();
+  await kvSet('summary', '');
+  say('Memory cleared.', 'dim');
+});
+$('#modelFiles').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  $('#modelStatus').textContent = 'Loading…';
+  try {
+    await loadModel(files);
+    await kvSet('modelFiles', files);   // remember it so you don't have to re-pick
+    $('#modelStatus').textContent = 'Model loaded and saved in this browser.';
+  } catch (err) {
+    console.error(err);
+    $('#modelStatus').textContent = 'Failed: ' + err.message;
+  }
+});
+
+/* ---------------- boot ---------------- */
+(async () => {
+  try {
+    const s = await kvGet('settings');
+    if (s) settings = { ...settings, ...s };
+    const bundled = await loadBundledModel().catch((e) => { console.warn('bundled model failed', e); return false; });
+    if (!bundled) {
+      const files = await kvGet('modelFiles');
+      if (files && files.length) await loadModel(files);
+    }
+    if (settings.apiKey && mesh) say(`Hey${settings.name ? ', ' + settings.name : ''}. Got something to say?`, 'dim');
+    else if (settings.apiKey) say('Pick the model folder in settings.', 'dim');
+  } catch (e) {
+    console.error(e);
+    say('Startup problem: ' + e.message, 'err');
+  }
+})();
+</script>
+</body>
+</html>

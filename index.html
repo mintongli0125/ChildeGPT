@@ -122,7 +122,6 @@
     <option value="custom">My cloned voice (own server), Gemini then ElevenLabs as backups</option>
     <option value="gemini">Gemini first, ElevenLabs as backup</option>
     <option value="eleven">ElevenLabs first (cloned voice), Gemini as backup</option>
-    <option value="browser">Browser built-in (robotic)</option>
   </select>
 
   <label for="customUrl">Cloned voice server URL</label>
@@ -148,7 +147,7 @@
 
   <label for="geminiTtsModel">Gemini voice model</label>
   <input id="geminiTtsModel" type="text" value="gemini-3.8-flash-tts">
-  <div class="hint">Free-tier limits are per Google project and not published, and they're shared with the chat if you use the same project. If it runs out, the page falls back to ElevenLabs, then the browser voice.</div>
+  <div class="hint">Free-tier limits are per Google project and not published, and they're shared with the chat if you use the same project. If it runs out, the page tries ElevenLabs, and if that isn't set up he simply stays quiet until the limit resets.</div>
   <div style="margin-top:8px"><button id="testVoice" type="button" style="height:36px">Test Gemini voice</button></div>
 
   <label for="elKey">ElevenLabs API key (needed for a cloned voice)</label>
@@ -156,7 +155,7 @@
 
   <label for="voiceId">ElevenLabs voice ID</label>
   <input id="voiceId" type="text" placeholder="from your Voice Design voice">
-  <div class="hint">Paste the ID of your cloned voice here. The engine above decides which service goes first. If both fail you get the browser voice.</div>
+  <div class="hint">Paste the ID of your cloned voice here. The engine above decides which service goes first. If both fail, he stays silent.</div>
 
   <label for="elModel">ElevenLabs model</label>
   <input id="elModel" type="text" value="eleven_flash_v2_5">
@@ -472,9 +471,9 @@ async function loadModel(files) {
 
 /* ---------------- emotions & animation state ---------------- */
 const EMOTIONS = {
-  neutral:   { tilt: 0,    pitch: 0,     m: { mouth_smile_small: 0.65, '口角上げ': 0.3 } },   // a very slight resting smile
-  happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3, eyes_smiling_open: 0.7, mouth_smile_small: 0.7, brows_smile: 0.8 } },
-  playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6, eyes_smiling_open: 0.4, mouth_smile_small: 0.6, brows_smile: 0.5 } },
+  neutral:   { tilt: 0,    pitch: 0,     m: { mouth_smile: 0.7, mouth_smile_small: 1, brows_shy: 0.35, brows_smile: 0.25, '口角上げ': 0.5 } },   // a gentle resting smile
+  happy:     { tilt: 0.10, pitch: -0.04, m: { 'にこり': 0.8, '笑い': 0.3, eyes_smiling_open: 0.7, mouth_smile_small: 0.7, brows_smile: 0.5, brows_shy: 0.6 } },
+  playful:   { tilt: 0.16, pitch: -0.05, m: { 'にこり': 0.6, eyes_smiling_open: 0.4, mouth_smile_small: 0.6, brows_smile: 0.5, brows_shy: 0.4 } },
   smug:      { tilt: -0.14, pitch: 0.05, m: { 'にこり': 0.4, 'ジト目': 0.5, eyes_half_closed: 0.5, mouth_smile_small: 0.5 } },
   serious:   { tilt: 0,    pitch: 0.07,  m: { '真面目': 1, brows_angry: 0.25 } },
   angry:     { tilt: 0,    pitch: 0.06,  m: { '怒り': 0.9, eyes_sqint: 0.6, brows_angry: 1, mouth_angry: 0.6 } },
@@ -522,7 +521,7 @@ function rot(bone, x, y, z) {
 
 /* ---------------- audio / lip sync ---------------- */
 let actx = null, analyser = null, analyserBuf = null;
-let audioPlaying = false, fakeSpeaking = false;
+let audioPlaying = false;
 let level = 0;
 
 function ensureAudio() {
@@ -631,7 +630,7 @@ async function customTTS(text, emo) {
   return actx.decodeAudioData(await r.arrayBuffer());
 }
 
-// Your own voice first (if chosen), then Gemini, then ElevenLabs. Returns an AudioBuffer, or null to use the browser voice.
+// Your own voice first (if chosen), then Gemini, then ElevenLabs. Returns an AudioBuffer, or null (he stays silent).
 async function getVoiceAudio(text, emo) {
   const engine = settings.ttsEngine || 'gemini';
   const chain = engine === 'custom' ? ['custom', 'gemini', 'eleven'] : engine === 'gemini' ? ['gemini', 'eleven'] : engine === 'eleven' ? ['eleven', 'gemini'] : [];
@@ -645,21 +644,12 @@ async function getVoiceAudio(text, emo) {
       }
     } catch (e) {
       console.warn(c + ' voice failed', e);
-      setStatus(({ custom: 'Your voice server', gemini: 'Gemini voice', eleven: 'ElevenLabs' })[c] + ' failed: ' + e.message);
+      setStatus(/\b429\b/.test(e.message)
+        ? 'Voice limit reached for now, so he\'ll stay quiet until it resets.'
+        : ({ custom: 'Your voice server', gemini: 'Gemini voice', eleven: 'ElevenLabs' })[c] + ' failed: ' + e.message);
     }
   }
   return null;
-}
-
-function browserSpeak(text) {
-  return new Promise((res) => {
-    const u = new SpeechSynthesisUtterance(text);
-    u.pitch = 1.1;
-    u.onstart = () => { fakeSpeaking = true; };
-    u.onend = u.onerror = () => { fakeSpeaking = false; res(); };
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
-  });
 }
 
 /* ---------------- main loop ---------------- */
@@ -676,8 +666,6 @@ function tick() {
     let sum = 0;
     for (let i = 0; i < analyserBuf.length; i++) { const v = (analyserBuf[i] - 128) / 128; sum += v * v; }
     target = Math.min(1, Math.sqrt(sum / analyserBuf.length) * 5);
-  } else if (fakeSpeaking) {
-    target = 0.35 + 0.4 * Math.abs(Math.sin(t * 13));
   }
   level += (target - level) * (1 - Math.exp(-dt * 25));
 
@@ -742,12 +730,14 @@ function tick() {
     }
     setMorph('まばたき', bl);
     setMorph('eyes_close', bl);
-    const mix = (n, v) => setMorph(n, Math.max((curMorph[n] || 0) * (1 - patS), v));   // keep the current mood underneath
-    mix('eyes_smiling_open', patS * 0.95);                // eyes narrowed in a smile, still open
+    const mix = (n, v, g = 1) => setMorph(n, Math.max((curMorph[n] || 0) * (1 - patS) * g, v));   // keep the current mood underneath
+    const talk = 1 - 0.6 * level;                        // the resting smile eases off a bit while he's talking
+    mix('eyes_smiling_open', patS * 0.8);                // eyes narrowed in a smile, still open
     mix('eyes_half_closed', patS * 0.12);
-    setMorph('mouth_smile', patS);                       // closed smile
-    mix('mouth_smile_small', patS * 0.6);
-    setMorph('brows_smile', Math.max(curMorph.brows_smile || 0, patS));
+    mix('mouth_smile', patS, talk);                      // closed smile
+    mix('mouth_smile_small', patS * 0.6, talk);
+    setMorph('brows_smile', Math.max(curMorph.brows_smile || 0, patS * 0.5));   // brows come down softly when he smiles
+    setMorph('brows_shy', Math.max(curMorph.brows_shy || 0, patS * 0.7));
     setMorph('笑い', Math.max(curMorph['笑い'] || 0, patS));
     setMorph('にこり', Math.max(curMorph['にこり'] || 0, patS));
 
@@ -898,8 +888,7 @@ async function send() {
     await msgAdd({ role: 'assistant', content: JSON.stringify(reply), char: charKey(), t: Date.now() });
 
     const audio = await getVoiceAudio(reply.text, reply.emotion);
-    if (audio) await playAudioBuffer(audio);
-    else await browserSpeak(reply.text);
+    if (audio) await playAudioBuffer(audio);   // no audio (limit reached, no key, server down) = he just stays silent
     setTimeout(() => { if (!busy) emotion = 'neutral'; }, 1500);
 
     compactMemory().catch((e) => console.warn('compaction failed', e));
@@ -970,6 +959,7 @@ $('#modelFiles').addEventListener('change', async (e) => {
   try {
     const s = await kvGet('settings');
     if (s) settings = { ...settings, ...s };
+    if (settings.ttsEngine === 'browser') settings.ttsEngine = 'gemini';
     syncTitle();
     const bundled = await loadBundledModel().catch((e) => { console.warn('bundled model failed', e); return false; });
     if (!bundled) {

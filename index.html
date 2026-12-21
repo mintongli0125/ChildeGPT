@@ -107,10 +107,15 @@
 
   <label for="ttsEngine">Voice</label>
   <select id="ttsEngine">
-    <option value="gemini">Gemini voice (ElevenLabs as backup if set)</option>
-    <option value="eleven">ElevenLabs only</option>
+    <option value="custom">My cloned voice (own server), Gemini then ElevenLabs as backups</option>
+    <option value="gemini">Gemini first, ElevenLabs as backup</option>
+    <option value="eleven">ElevenLabs first (cloned voice), Gemini as backup</option>
     <option value="browser">Browser built-in (robotic)</option>
   </select>
+
+  <label for="customUrl">Cloned voice server URL</label>
+  <input id="customUrl" type="text" placeholder="http://localhost:8008">
+  <div class="hint">Run voice_server.py (instructions at the top of that file) and paste its address here. If you use a tunnel, paste the https link it gives you.</div>
 
   <label for="geminiVoice">Gemini voice</label>
   <select id="geminiVoice">
@@ -134,12 +139,12 @@
   <div class="hint">Free-tier limits are per Google project and not published, and they're shared with the chat if you use the same project. If it runs out, the page falls back to ElevenLabs, then the browser voice.</div>
   <div style="margin-top:8px"><button id="testVoice" type="button" style="height:36px">Test Gemini voice</button></div>
 
-  <label for="elKey">ElevenLabs API key (backup, optional)</label>
+  <label for="elKey">ElevenLabs API key (needed for a cloned voice)</label>
   <input id="elKey" type="password">
 
   <label for="voiceId">ElevenLabs voice ID</label>
   <input id="voiceId" type="text" placeholder="from your Voice Design voice">
-  <div class="hint">ElevenLabs is only tried if the Gemini voice fails. With neither, you get the browser voice.</div>
+  <div class="hint">Paste the ID of your cloned voice here. The engine above decides which service goes first. If both fail you get the browser voice.</div>
 
   <label for="elModel">ElevenLabs model</label>
   <input id="elModel" type="text" value="eleven_flash_v2_5">
@@ -217,7 +222,7 @@ const msgAdd = (m) => idb('messages', 'readwrite', (s) => s.add(m));
 const msgDel = (ids) => idb('messages', 'readwrite', (s) => { ids.forEach((i) => s.delete(i)); });
 const msgClear = () => idb('messages', 'readwrite', (s) => s.clear());
 
-let settings = { ttsEngine: 'gemini', geminiVoice: 'Puck', geminiTtsModel: 'gemini-3.8-flash-tts', geminiKey: '', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
+let settings = { customUrl: 'http://localhost:8008', ttsEngine: 'gemini', geminiVoice: 'Puck', geminiTtsModel: 'gemini-3.8-flash-tts', geminiKey: '', name: '', provider: 'gemini', llmModel: '', apiKey: '', elKey: '', voiceId: '', elModel: 'eleven_flash_v2_5', armDrop: 1.0 };
 
 /* ---------------- UI helpers ---------------- */
 const sub = $('#subtitle');
@@ -510,12 +515,31 @@ async function geminiTTS(text, emo, voice) {
   return buf;
 }
 
-// Try Gemini first, then ElevenLabs. Returns an AudioBuffer, or null to use the browser voice.
+/* ---------------- your own cloned voice (voice_server.py) ---------------- */
+async function customTTS(text, emo) {
+  const base = (settings.customUrl || 'http://localhost:8008').replace(/\/+$/, '');
+  let r;
+  try {
+    r = await fetch(base + '/tts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text, emotion: emo }),
+    });
+  } catch (e) {
+    throw new Error("can't reach the voice server at " + base + ' (is it running? is the URL right?)');
+  }
+  if (!r.ok) throw new Error('voice server ' + r.status);
+  ensureAudio();
+  return actx.decodeAudioData(await r.arrayBuffer());
+}
+
+// Your own voice first (if chosen), then Gemini, then ElevenLabs. Returns an AudioBuffer, or null to use the browser voice.
 async function getVoiceAudio(text, emo) {
   const engine = settings.ttsEngine || 'gemini';
-  const chain = engine === 'gemini' ? ['gemini', 'eleven'] : engine === 'eleven' ? ['eleven'] : [];
+  const chain = engine === 'custom' ? ['custom', 'gemini', 'eleven'] : engine === 'gemini' ? ['gemini', 'eleven'] : engine === 'eleven' ? ['eleven', 'gemini'] : [];
   for (const c of chain) {
     try {
+      if (c === 'custom' && settings.customUrl) return await customTTS(text, emo);
       if (c === 'gemini' && geminiVoiceKey()) return await geminiTTS(text, emo);
       if (c === 'eleven' && settings.elKey && settings.voiceId) {
         ensureAudio();
@@ -523,7 +547,7 @@ async function getVoiceAudio(text, emo) {
       }
     } catch (e) {
       console.warn(c + ' voice failed', e);
-      setStatus((c === 'gemini' ? 'Gemini' : 'ElevenLabs') + ' voice failed: ' + e.message);
+      setStatus(({ custom: 'Your voice server', gemini: 'Gemini voice', eleven: 'ElevenLabs' })[c] + ' failed: ' + e.message);
     }
   }
   return null;
@@ -729,7 +753,7 @@ $('#msg').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); })
 
 /* ---------------- settings dialog ---------------- */
 const dlg = $('#settings');
-const fields = ['ttsEngine', 'geminiVoice', 'geminiKey', 'geminiTtsModel', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
+const fields = ['customUrl', 'ttsEngine', 'geminiVoice', 'geminiKey', 'geminiTtsModel', 'name', 'provider', 'llmModel', 'apiKey', 'elKey', 'voiceId', 'elModel', 'armDrop'];
 $('#gear').addEventListener('click', () => {
   fields.forEach((f) => { $('#' + f).value = settings[f] ?? ''; });
   dlg.showModal();

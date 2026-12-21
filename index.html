@@ -718,7 +718,6 @@ function tick() {
     setMorph('brows_smile', Math.max(curMorph.brows_smile || 0, patS));
     setMorph('笑い', Math.max(curMorph['笑い'] || 0, patS));
     setMorph('にこり', Math.max(curMorph['にこり'] || 0, patS));
-    if (pupilMesh) pupilMesh.visible = bl < 0.5 && patS < 0.5;
 
     // mouth
     setMorph('あ', level * 0.9);
